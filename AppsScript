@@ -1,0 +1,691 @@
+/**
+ * CONFIG
+ */
+const SHEET_NAME = 'BirthdayWorkAnniv';
+const COL_NAME = 'Name';              // Column A
+const COL_EMAIL = 'Email';            // Column B
+const COL_DOB = 'DOB';                // Column C
+const COL_DOJ = 'DOJ';                // Column D (Date of Joining - Work Anniversary)
+const COL_PICTURE = 'Picture';        // Column E
+
+// Header source sheets and ranges
+const BDAY_HEADER_SHEET = 'BirthdayHeader';
+const ANNIV_HEADER_SHEET = 'WorkAnniversaryHeader';
+const HEADER_URL_RANGE = 'B2:B101';   // URLs live here (GIFs)
+
+const SENDER_NAME = 'Creative Services Team'; // display name for Gmail
+const CC_EMAILS = ['mm.creative@@mediamint.com', 'Rushab.Shah@mediamint.com'];
+
+// Brand colors
+const BRAND_COLORS = {
+  background: '#f2f2f2',
+  primary:    '#212321',
+  accent:     '#00b5af'
+};
+
+// Assets (logos only; headers now randomized from sheets)
+const HEADER_LOGO_DRIVE = 'https://drive.google.com/file/d/1E6W_lxEPIeWXg0ukZiHEWM_Kppy6SeKn/view?usp=drive_link';
+const FOOTER_LOGO_DRIVE = 'https://drive.google.com/file/d/1yG_3G1pBBbveDxRBhD1SbbZC0_0aYAnb/view?usp=drive_link';
+
+const HEADER_LOGO_URL = driveViewToDirect(HEADER_LOGO_DRIVE);
+const FOOTER_LOGO_URL = driveViewToDirect(FOOTER_LOGO_DRIVE);
+
+// Sizes
+const CARD_MAX_WIDTH = 640;
+const HEADER_LOGO_WIDTH = 150;
+const HEADER_IMG_MAX_WIDTH = 560;
+const EMPLOYEE_PHOTO_SIZE = 180;
+const FOOTER_LOGO_WIDTH = 120;
+
+/**
+ * AI (Google Gemini primary → OpenRouter fallback)
+ */
+const USE_AI = true;
+const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
+const GEMINI_MODEL = 'gemini-3-pro-preview';
+const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
+const OPENROUTER_MODEL_FALLBACK = 'google/gemma-3-4b-it';
+
+// Emoji entities for HTML body
+const EMOJI_HTML = '&#127881;&#127874;&#10024;&#127856;&#129395;'; // 🎉🎂✨🍰🥳
+
+/**
+ * Main scheduler jobs
+ */
+function sendBirthdayGreetingsDaily() {
+  const sheet = SpreadsheetApp.getActive().getSheetByName(SHEET_NAME);
+  if (!sheet) throw new Error(`Sheet "${SHEET_NAME}" not found`);
+
+  const data = getTable(sheet);
+  const today = toMonthDay(new Date());
+
+  const matches = data.rows.filter(r => {
+    const d = parseDate(r[COL_DOB]);
+    return d && toMonthDay(d) === today;
+  });
+
+  if (matches.length === 0) return;
+
+  matches.forEach(row => {
+    const name = row[COL_NAME];
+    const email = row[COL_EMAIL];
+    if (!email) return;
+
+    const picUrl = safeDirectImageUrl(row[COL_PICTURE]);
+
+    // Generate birthday greeting (Gemini first, then OpenRouter fallback)
+    let greeting = generateBirthdayGreeting(name);
+    greeting = sanitizeGreeting(greeting);
+    greeting = splitIntoParagraphs(greeting);
+
+    // Random birthday header from sheet
+    const headerImgUrl = getRandomHeaderImageUrl(BDAY_HEADER_SHEET);
+
+    const html = buildHtmlEmail({
+      name,
+      greetingHtml: greeting,
+      recipientEmail: email,
+      pictureUrl: picUrl,
+      headerImgUrl: headerImgUrl,
+      headerAlt: 'Birthday Header',
+      closingLine: 'Best Wishes &#127880;,<br>Creative Services' // 🎈
+    });
+
+    // Subject line with emoji - using MailApp instead of GmailApp
+const subjectPlain = "🥳 Happy Birthday, " + name + "!";
+
+MailApp.sendEmail({
+  to: email,
+  subject: subjectPlain,
+  htmlBody: html,
+  name: SENDER_NAME,
+  cc: CC_EMAILS.join(',')
+});
+  });
+}
+
+function sendAnniversaryGreetingsDaily() {
+  const sheet = SpreadsheetApp.getActive().getSheetByName(SHEET_NAME);
+  if (!sheet) throw new Error(`Sheet "${SHEET_NAME}" not found`);
+
+  const data = getTable(sheet);
+  const today = toMonthDay(new Date());
+
+  const matches = data.rows.filter(r => {
+    const d = parseDate(r[COL_DOJ]);
+    return d && toMonthDay(d) === today;
+  });
+
+  if (matches.length === 0) return;
+
+  matches.forEach(row => {
+    const name = row[COL_NAME];
+    const email = row[COL_EMAIL];
+    if (!email) return;
+
+    const picUrl = safeDirectImageUrl(row[COL_PICTURE]);
+
+    // Generate anniversary greeting (Gemini first, then OpenRouter fallback)
+    let greeting = generateAnniversaryGreeting(name);
+    greeting = sanitizeGreeting(greeting);
+    greeting = splitIntoParagraphs(greeting);
+
+    // Random anniversary header from sheet
+    const headerImgUrl = getRandomHeaderImageUrl(ANNIV_HEADER_SHEET);
+
+    const html = buildHtmlEmail({
+      name,
+      greetingHtml: greeting,
+      recipientEmail: email,
+      pictureUrl: picUrl,
+      headerImgUrl: headerImgUrl,
+      headerAlt: 'Work Anniversary Header',
+      closingLine: 'Warm regards &#129346;,<br>Creative Services' // 🥂
+    });
+
+    // Subject line with emoji - using MailApp instead of GmailApp
+const subjectPlain = "⭐ Happy Work Anniversary, " + name + "!";
+
+MailApp.sendEmail({
+  to: email,
+  subject: subjectPlain,
+  htmlBody: html,
+  name: SENDER_NAME,
+  cc: CC_EMAILS.join(',')
+});
+  });
+}
+
+/**
+ * Random header image selection
+ */
+function getRandomHeaderImageUrl(sheetName) {
+  const ss = SpreadsheetApp.getActive();
+  const sh = ss.getSheetByName(sheetName);
+  if (!sh) {
+    Logger.log(`Header sheet "${sheetName}" not found; falling back to blank image URL.`);
+    return '';
+  }
+  const values = sh.getRange(HEADER_URL_RANGE).getValues(); // 2D array
+  const urls = values
+    .map(r => (r[0] || '').toString().trim())
+    .filter(u => !!u && /^https?:\/\/.+/i.test(u));
+  if (urls.length === 0) {
+    Logger.log(`No valid URLs found in ${sheetName}!`);
+    return '';
+  }
+  const idx = Math.floor(Math.random() * urls.length);
+  return urls[idx];
+}
+
+/**
+ * AI dispatchers and prompts (separate for birthday vs anniversary)
+ */
+function generateBirthdayGreeting(name) {
+  if (!USE_AI) return fallbackBirthdayGreeting(name);
+  
+  // 1. Try Google Gemini (Primary)
+  try {
+    const text = generateGreetingGemini(name, 'birthday');
+    if (text && text.trim()) return sanitizeGreeting(text);
+  } catch (e) { Logger.log('Gemini birthday path failed: ' + e); }
+  
+  // 2. Try OpenRouter (Fallback)
+  try {
+    const text = generateGreetingOpenRouter(name, 'birthday', OPENROUTER_MODEL_FALLBACK);
+    if (text && text.trim()) return sanitizeGreeting(text);
+  } catch (e) { Logger.log('OpenRouter birthday fallback failed: ' + e); }
+
+  return fallbackBirthdayGreeting(name);
+}
+
+function generateAnniversaryGreeting(name) {
+  if (!USE_AI) return fallbackAnniversaryGreeting(name);
+  
+  // 1. Try Google Gemini (Primary)
+  try {
+    const text = generateGreetingGemini(name, 'anniversary');
+    if (text && text.trim()) return sanitizeGreeting(text);
+  } catch (e) { Logger.log('Gemini anniversary path failed: ' + e); }
+  
+  // 2. Try OpenRouter (Fallback)
+  try {
+    const text = generateGreetingOpenRouter(name, 'anniversary', OPENROUTER_MODEL_FALLBACK);
+    if (text && text.trim()) return sanitizeGreeting(text);
+  } catch (e) { Logger.log('OpenRouter anniversary fallback failed: ' + e); }
+
+  return fallbackAnniversaryGreeting(name);
+}
+
+/**
+ * Google Gemini API call
+ */
+function generateGreetingGemini(name, type) {
+  const props = PropertiesService.getScriptProperties();
+  const apiKey = props.getProperty('GEMINI_API_KEY');
+  if (!apiKey) throw new Error('Missing GEMINI_API_KEY');
+
+  const prompt = (type === 'anniversary')
+    ? buildAnniversaryPrompt(name)
+    : buildBirthdayPrompt(name);
+
+  const payload = {
+    contents: [
+      {
+        parts: [
+          { text: prompt }
+        ]
+      }
+    ]
+  };
+
+  const url = `${GEMINI_BASE_URL}/${GEMINI_MODEL}:generateContent`;
+  const options = {
+    method: 'POST',
+    contentType: 'application/json',
+    headers: {
+      'x-goog-api-key': apiKey
+    },
+    payload: JSON.stringify(payload),
+    muteHttpExceptions: true
+  };
+
+  const res = UrlFetchApp.fetch(url, options);
+  if (res.getResponseCode() < 200 || res.getResponseCode() >= 300) {
+    Logger.log('Gemini error: ' + res.getResponseCode() + ' ' + res.getContentText());
+    throw new Error('Gemini API failed');
+  }
+
+  const data = JSON.parse(res.getContentText());
+  let text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+  
+  text = (type === 'anniversary') ? ensureBoldAnnivOpening(name, text)
+                                  : ensureBoldBirthdayOpening(name, text);
+  text = forceEmojiEntities(text);
+  return text.trim();
+}
+
+/**
+ * OpenRouter API call (fallback)
+ */
+function generateGreetingOpenRouter(name, type, modelId) {
+  const props = PropertiesService.getScriptProperties();
+  const apiKey = props.getProperty('OPENROUTER_API_KEY');
+  if (!apiKey) throw new Error('Missing OPENROUTER_API_KEY');
+  const referer = props.getProperty('OPENROUTER_SITE_URL') || '';
+  const siteTitle = props.getProperty('OPENROUTER_SITE_NAME') || '';
+  const prompt = (type === 'anniversary')
+    ? buildAnniversaryPrompt(name)
+    : buildBirthdayPrompt(name);
+
+  const res = UrlFetchApp.fetch(OPENROUTER_BASE_URL + '/chat/completions', {
+    method: 'post',
+    headers: {
+      Authorization: 'Bearer ' + apiKey,
+      'Content-Type': 'application/json',
+      ...(referer ? {'HTTP-Referer': referer} : {}),
+      ...(siteTitle ? {'X-Title': siteTitle} : {})
+    },
+    payload: JSON.stringify({
+      model: modelId,
+      messages: [
+        { role: 'system', content: 'You output clean HTML fragments only.' },
+        { role: 'user', content: prompt }
+      ]
+    }),
+    muteHttpExceptions: true
+  });
+  if (res.getResponseCode() < 200 || res.getResponseCode() >= 300) {
+    Logger.log('OpenRouter error (' + modelId + '): ' + res.getResponseCode() + ' ' + res.getContentText());
+    return '';
+  }
+  let text = JSON.parse(res.getContentText())?.choices?.[0]?.message?.content || '';
+  text = (type === 'anniversary') ? ensureBoldAnnivOpening(name, text)
+                                  : ensureBoldBirthdayOpening(name, text);
+  text = forceEmojiEntities(text);
+  return text.trim();
+}
+
+/**
+ * Prompts + helpers (distinct rules for birthday vs anniversary)
+ */
+function buildBirthdayPrompt(name) {
+  return [
+    'Write a short birthday greeting for a corporate email newsletter.',
+    'Requirements:',
+    `- Begin with: "Happy birthday, ${name}!" and make only that line bold using HTML <strong>.`,
+    '- 3 to 5 sentences total.',
+    '- Keep it strictly about birthday wishes; do not mention work, contributions, projects, or performance.',
+    '- Tone: gender-neutral, inclusive, professional yet warm.',
+    '- Include a light touch of humor or wishes for fun, good health, and a year full of happiness.',
+    '- Include this exact emoji set together somewhere in the message: 🎉🎂✨🍰🥳',
+    '- Output HTML only (no <html> or <body> tags). Use <p> or <br> where appropriate.'
+  ].join('\n');
+}
+
+function buildAnniversaryPrompt(name) {
+  return [
+    'Write a short work anniversary greeting for a corporate email newsletter.',
+    'Requirements:',
+    `- Begin with: "Happy work anniversary, ${name}!" and make only that line bold using HTML <strong>.`,
+    '- 3 to 5 sentences total.',
+    '- Celebrate the milestone and appreciation, keep it professional and warm.',
+    '- Avoid specifics about role, performance metrics, or confidential projects.',
+    '- You may reference teamwork, growth, and continued success.',
+    '- Output HTML only (no <html> or <body> tags). Use <p> or <br> where appropriate.'
+  ].join('\n');
+}
+
+function ensureBoldBirthdayOpening(name, text) {
+  if (!text) return text;
+  const boldOpenRegex = new RegExp(`^\\s*<strong>\\s*Happy\\s*birthday,\\s*${escapeRegExp(name)}!\\s*<\\/strong>`, 'i');
+  if (!boldOpenRegex.test(text)) {
+    const raw = new RegExp(`Happy\\s*birthday,\\s*${escapeRegExp(name)}!`, 'i');
+    if (raw.test(text)) {
+      text = text.replace(raw, `<strong>Happy birthday, ${escapeHtml(name)}!</strong>`);
+    } else {
+      text = `<strong>Happy birthday, ${escapeHtml(name)}!</strong><br>` + text;
+    }
+  }
+  return text;
+}
+
+function ensureBoldAnnivOpening(name, text) {
+  if (!text) return text;
+  const boldOpenRegex = new RegExp(`^\\s*<strong>\\s*Happy\\s*work\\s*anniversary,\\s*${escapeRegExp(name)}!\\s*<\\/strong>`, 'i');
+  if (!boldOpenRegex.test(text)) {
+    const raw = new RegExp(`Happy\\s*work\\s*anniversary,\\s*${escapeRegExp(name)}!`, 'i');
+    if (raw.test(text)) {
+      text = text.replace(raw, `<strong>Happy work anniversary, ${escapeHtml(name)}!</strong>`);
+    } else {
+      text = `<strong>Happy work anniversary, ${escapeHtml(name)}!</strong><br>` + text;
+    }
+  }
+  return text;
+}
+
+function sanitizeGreeting(text) {
+  if (!text) return '';
+  let t = text;
+
+  // Remove markdown code blocks (fixes the ```html issue)
+  t = t.replace(/^```html\s*/i, '').replace(/^```\s*/, '').replace(/\s*```$/, '');
+
+  t = t.replace(/[\uFFFD]+/g, ' ' + EMOJI_HTML + ' ');
+  t = t.replace(/[]+/g, ' ' + EMOJI_HTML + ' ');
+  t = forceEmojiEntities(t);
+  t = t.replace(/\s+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  return t;
+}
+
+// REWRITTEN: Split into paragraphs with consistent styling
+function splitIntoParagraphs(html) {
+  if (!html) return html;
+  
+  // Strip all existing HTML tags except <strong> to ensure clean formatting
+  let text = html.replace(/<(?!strong|\/strong)([^>]+)>/gi, '').trim();
+  
+  // Normalize any remaining breaks to spaces
+  text = text.replace(/<br\s*\/?>/gi, ' ').replace(/\s+/g, ' ').trim();
+  
+  // 1. Extract the Bold Header (e.g. <strong>Happy Birthday, Name!</strong>)
+  const headerRegex = /^(<strong>.*?<\/strong>)\s*(.*)$/s;
+  let header = '';
+  let body = text;
+  
+  const match = text.match(headerRegex);
+  if (match) {
+    header = match[1]; // The bold part
+    body = match[2];   // The rest of the text
+  }
+
+  // 2. Split the remaining body into sentences
+  const parts = body.split(/(?<=[.!?])\s+/).filter(s => s && s.trim().length);
+  const paras = [];
+  
+  // 3. Add Header as the first standalone paragraph with consistent styling
+  if (header) {
+     paras.push(`<p style="margin:0 0 20px 0;font-size:15px;line-height:1.6;">${header}</p>`);
+  }
+
+  // 4. Chunk the rest (2 sentences per paragraph) with consistent styling
+  for (let i = 0; i < parts.length; i += 2) {
+    const chunk = [parts[i], parts[i+1]].filter(Boolean).join(' ');
+    paras.push(`<p style="margin:0 0 16px 0;font-size:15px;line-height:1.6;">${chunk}</p>`);
+  }
+  
+  // If no header was found (fallback), just return the chunked body
+  if (paras.length === 0 && !header) return html;
+  
+  return paras.join('');
+}
+
+function forceEmojiEntities(s) {
+  const entity = EMOJI_HTML;
+  // Use code points to match emojis in the text, avoiding literal characters in source code
+  const p1 = String.fromCodePoint(0x1F389); // 🎉
+  const p2 = String.fromCodePoint(0x1F382); // 🎂
+  const p3 = String.fromCodePoint(0x2728);  // ✨
+  const p4 = String.fromCodePoint(0x1F370); // 🍰
+  const p5 = String.fromCodePoint(0x1F973); // 🥳
+  
+  const sequence = p1 + p2 + p3 + p4 + p5;
+  const sequenceSpaced = `${p1} ${p2} ${p3} ${p4} ${p5}`;
+
+  s = s.replaceAll(sequence, entity)
+       .replaceAll(sequenceSpaced, entity)
+       .replaceAll(p1, '&#127881;')
+       .replaceAll(p2, '&#127874;')
+       .replaceAll(p3, '&#10024;')
+       .replaceAll(p4, '&#127856;')
+       .replaceAll(p5, '&#129395;');
+  return s;
+}
+
+/**
+ * Fallback greetings (HTML fragments) - with consistent styling
+ */
+function fallbackBirthdayGreeting(name) {
+  const body = `Wishing you a day filled with joy and laughter, a year of great health, and plenty of fun ahead. ${EMOJI_HTML}`;
+  return [
+    `<p style="margin:0 0 20px 0;font-size:15px;line-height:1.6;"><strong>Happy birthday, ${escapeHtml(name)}!</strong></p>`,
+    `<p style="margin:0 0 16px 0;font-size:15px;line-height:1.6;">${body}</p>`
+  ].join('');
+}
+
+function fallbackAnniversaryGreeting(name) {
+  const body = `Congratulations on this milestone! Thank you for being part of the journey—here's to continued growth, teamwork, and many more successes together.`;
+  return [
+    `<p style="margin:0 0 20px 0;font-size:15px;line-height:1.6;"><strong>Happy work anniversary, ${escapeHtml(name)}!</strong></p>`,
+    `<p style="margin:0 0 16px 0;font-size:15px;line-height:1.6;">${body}</p>`
+  ].join('');
+}
+
+/**
+ * Template with enforced white backgrounds and subtle shadow
+ */
+function buildHtmlEmail(opts) {
+  const { name, greetingHtml, recipientEmail, pictureUrl, headerImgUrl, headerAlt, closingLine } = opts;
+
+  const bg = BRAND_COLORS.background;
+  const primary = BRAND_COLORS.primary;
+  const accent = BRAND_COLORS.accent;
+  const fontStack = "Trebuchet MS, Verdana, Helvetica, Arial, sans-serif";
+
+  const subjectUnsub = encodeURIComponent('Unsubscribe request');
+  const bodyUnsub = encodeURIComponent('Please do not send me these emails. Thank you for understanding');
+  const mailtoUnsub = `mailto:${encodeURIComponent(recipientEmail)}?subject=${subjectUnsub}&body=${bodyUnsub}`;
+
+  const accentDividerBlock = `
+    <tr>
+      <td bgcolor="#FFFFFF" style="background:#ffffff;padding:16px 20px 16px 20px;">
+        <div style="background:${accent};height:5px;width:100%;line-height:0;font-size:0;border-radius:3px;"></div>
+      </td>
+    </tr>
+  `;
+
+  const employeePhotoBlock = pictureUrl
+    ? `
+      <tr>
+        <td bgcolor="#FFFFFF" align="center" style="background:#ffffff;padding:16px 20px 0 20px;">
+          <img src="${pictureUrl}" width="${EMPLOYEE_PHOTO_SIZE}" height="auto"
+               style="display:block;border:0;max-width:${EMPLOYEE_PHOTO_SIZE}px;width:${EMPLOYEE_PHOTO_SIZE}px;height:auto;border-radius:999px;margin:0 auto;box-shadow:0 6px 18px rgba(0,0,0,0.12);"
+               alt="${escapeHtml(name)}'s photo">
+        </td>
+      </tr>
+    `
+    : '';
+
+  const gradientBackground = `
+    radial-gradient(at 30.751% 81.736%, #E80CAD 0px, transparent 50%),
+    radial-gradient(at 89.671% 27.909%, #F5E50C 0px, transparent 50%),
+    radial-gradient(at 6.851% 24.647%, #CF57F7 0px, transparent 50%),
+    radial-gradient(at 78% 93%, #03D1FF 0px, transparent 50%), #ffffff
+  `;
+
+  return `
+  <div bgcolor="#F2F2F2" style="margin:0;padding:0;background:${bg};">
+    <table role="presentation" cellpadding="0" cellspacing="0" width="100%" bgcolor="#F2F2F2" style="background:${bg};padding:18px 0;">
+      <tr>
+        <td align="center" style="padding:0 10px;">
+
+          <!-- Gradient container -->
+          <table role="presentation" cellpadding="0" cellspacing="0" width="${CARD_MAX_WIDTH}"
+                 bgcolor="#FFFFFF"
+                 style="
+                   max-width:${CARD_MAX_WIDTH}px;
+                   background:${gradientBackground};
+                   mix-blend-mode: normal;
+                   border-radius:22px;
+                   padding:16px;
+                 ">
+            <tr>
+              <td>
+
+                <!-- White card with subtle shadow -->
+                <table role="presentation" cellpadding="0" cellspacing="0" width="100%"
+                       bgcolor="#FFFFFF"
+                       style="
+                         background:#ffffff;
+                         border-radius:16px;
+                         overflow:hidden;
+                         box-shadow:0 10px 28px rgba(0,0,0,0.12);
+                         border:1px solid rgba(0,0,0,0.03);
+                         font-family:${fontStack};
+                       ">
+
+                  <!-- Header Logo -->
+                  <tr>
+                    <td bgcolor="#FFFFFF" align="center" style="background:#ffffff;padding:48px 48px 48px 48px;">
+                      <img src="${HEADER_LOGO_URL}" width="${HEADER_LOGO_WIDTH}" height="auto"
+                           style="display:block;border:0;max-width:100%;height:auto;margin:0 auto;"
+                           alt="Header Logo">
+                    </td>
+                  </tr>
+
+                  <!-- Occasion Header image (randomized per event) -->
+                  <tr>
+                    <td bgcolor="#FFFFFF" align="center" style="background:#ffffff;padding:0 16px 12px 16px;">
+                      <img src="${headerImgUrl}" width="${HEADER_IMG_MAX_WIDTH}" height="auto"
+                           style="display:block;width:100%;max-width:${HEADER_IMG_MAX_WIDTH}px;height:auto;border:0;margin:0 auto;border-radius:12px;"
+                           alt="${escapeHtml(headerAlt)}">
+                    </td>
+                  </tr>
+
+                  ${accentDividerBlock}
+
+                  ${employeePhotoBlock}
+
+                  <!-- Body with consistent font styling -->
+                  <tr>
+                    <td bgcolor="#FFFFFF" style="background:#ffffff;padding:24px 20px;">
+                      <div style="font-size:15px;color:${primary};line-height:1.6;font-family:${fontStack};">
+                        ${greetingHtml}
+                      </div>
+                      <div style="margin-top:8px;font-size:15px;line-height:1.6;color:${hexAlpha(primary,0.82)};font-family:${fontStack};">
+                        ${closingLine}
+                      </div>
+                    </td>
+                  </tr>
+
+                  <!-- Footer co-logo -->
+                  <tr>
+                    <td bgcolor="#FFFFFF" align="center" style="background:#ffffff;padding:10px 16px 8px 16px;">
+                      <img src="${FOOTER_LOGO_URL}" width="${FOOTER_LOGO_WIDTH}" height="auto"
+                           style="display:block;border:0;max-width:100%;height:auto;margin:0 auto;"
+                           alt="Co-logo">
+                    </td>
+                  </tr>
+
+                  <!-- Footer -->
+                  <tr>
+                    <td bgcolor="#FFFFFF" style="background:#ffffff;padding:10px 16px 14px 16px;color:${hexAlpha(primary,0.70)};font-size:10px;border-top:1px solid ${hexAlpha(primary, 0.10)};font-family:${fontStack};">
+                      <div style="margin-bottom:6px;">
+                        Disclaimer: This email is generated using AI, please excuse any mishaps or unrelated messages.
+                      </div>
+                      <div>
+                        <a href="${mailtoUnsub}" style="color:${accent};text-decoration:underline;font-size:10px;">
+                          Unsubscribe
+                        </a>
+                      </div>
+                    </td>
+                  </tr>
+
+                </table>
+                <!-- /White card -->
+
+              </td>
+            </tr>
+          </table>
+          <!-- /Gradient container -->
+
+        </td>
+      </tr>
+    </table>
+  </div>`;
+}
+
+/**
+ * Utilities
+ */
+function getTable(sheet) {
+  const rng = sheet.getDataRange().getValues();
+  const headers = rng[0];
+  const rows = rng.slice(1).map(arr => {
+    const o = {};
+    headers.forEach((h, i) => o[h] = arr[i]);
+    return o;
+  });
+  return { headers, rows };
+}
+
+function parseDate(val) {
+  if (!val) return null;
+  if (Object.prototype.toString.call(val) === '[object Date]' && !isNaN(val)) return val;
+  if (typeof val === 'string') {
+    let m = val.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    m = val.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (m) return new Date(Number(m[3]), Number(m[1]) - 1, Number(m[2]));
+  }
+  return null;
+}
+
+function toMonthDay(d) {
+  const tz = Session.getScriptTimeZone() || 'UTC';
+  return Utilities.formatDate(d, tz, 'MM-dd');
+}
+
+function driveViewToDirect(url) {
+  try {
+    if (!url) return '';
+    const m = url.match(/\/file\/d\/([^/]+)\//);
+    if (!m) return url;
+    return `https://drive.google.com/uc?export=view&id=${m[1]}`;
+  } catch (e) { return url || ''; }
+}
+
+function safeDirectImageUrl(raw) {
+  if (!raw) return '';
+  let u = String(raw).trim();
+  if (u.includes('drive.google.com')) return driveViewToDirect(u);
+  if (/\.(png|jpg|jpeg|gif|webp)(\?|#|$)/i.test(u)) return u;
+  return u;
+}
+
+function hexAlpha(hex, alpha) {
+  const c = hex.replace('#','');
+  const bigint = parseInt(c, 16);
+  const r = (bigint >> 16) & 255;
+  const g = (bigint >> 8) & 255;
+  const b = bigint & 255;
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, m => ({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[m]));
+}
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Trigger helpers
+ */
+function createDailyBirthdayTrigger() {
+  ScriptApp.newTrigger('sendBirthdayGreetingsDaily')
+    .timeBased()
+    .atHour(8)
+    .everyDays(1)
+    .create();
+}
+
+function createDailyAnniversaryTrigger() {
+  ScriptApp.newTrigger('sendAnniversaryGreetingsDaily')
+    .timeBased()
+    .atHour(8)
+    .everyDays(1)
+    .create();
+}
